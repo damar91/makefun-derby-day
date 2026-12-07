@@ -1,0 +1,20 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #0b1410; }
+body {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #dcefe2;
+}
+#stage { text-align: center; padding: 10px; }
+#pitch {
+  width: min(1280px, 98vw);
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  background: #2e7d46;
+}
+#hint { margin: 10px 0 0; font-size: 14px; letter-spacing: 0.04em; opacity: 0.85; }
