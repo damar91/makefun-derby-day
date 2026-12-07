@@ -1,7 +1,10 @@
 # Derby Day — Azure Athletic vs Ember Rovers
 
-An original 6-a-side arcade soccer game for the browser, built for make.fun's
-"best soccer game" bounty. Two invented clubs meet on a fully marked pitch in
+[![make.fun · best-soccer-game-20261207-1600](https://make.fun/badge/best-soccer-game-20261207-1600.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
+[![rank](https://make.fun/badge/best-soccer-game-20261207-1600/damar91/makefun-derby-day/rank.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
+[![reward](https://make.fun/badge/best-soccer-game-20261207-1600/damar91/makefun-derby-day/reward.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
+
+An original 6-a-side arcade soccer game for the browser, built for the [make.fun "best soccer game" bounty](https://make.fun/bounty/best-soccer-game-20261207-1600). Two invented clubs meet on a fully marked pitch in
 front of a crowd that bounces when a goal goes in: Azure Athletic (sky blue,
 you) against Ember Rovers (ember red, the computer).
 
