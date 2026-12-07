@@ -1,128 +1,118 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s
-// steps (several in a slow frame, none in a fast one), and the renderer paints what is
-// there. Screens: title at kick-off, play, paused, and the full-time screen; Enter
-// starts and restarts, P pauses, and the whistle and crowd sound on their events.
-//
-// ?seed=N fixes the match's random source. ?shot=start|play|goal|end (with &seed=N)
-// stages that scene instead of running the loop, paints it twice and sets
-// window.__shotReady for a screenshot.
-import { STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_GOAL, EVENT_KICK, EVENT_SAVE, EVENT_WHISTLE } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
-import { createSound } from './audio.js';
+// Browser boot: either a deterministic screenshot scene (?shot=...) or the
+// live game — human on Azure Athletic, AI on Ember Rovers, synthesized
+// sound, fixed-step simulation with a rendered interpolation-free loop.
+import { createAudio } from "./audio.js";
+import { createInput } from "./input.js";
+import { renderWorld } from "./render.js";
+import { runShotScene } from "./shots.js";
+import { createWorld, drainEvents, stepWorld } from "./sim.js";
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
-
+const canvas = document.getElementById("pitch");
+const ctx = canvas.getContext("2d");
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-const sound = createSound();
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, { now: scene.now });
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
+if (params.has("shot")) {
+  runShotScene(ctx, params);
+} else {
+  startLiveGame();
 }
 
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let accumulator = 0;
+function pickControlled(world) {
+  // The human plays whichever Azure outfielder is closest to the ball.
+  let best = null;
+  let bestD = Infinity;
+  for (const p of world.players) {
+    if (p.team !== 0 || p.isKeeper) continue;
+    const d = Math.hypot(p.x - world.ball.x, p.y - world.ball.y);
+    if (d < bestD) { bestD = d; best = p; }
+  }
+  return best;
+}
+
+function startLiveGame() {
+  const seed = (Date.now() % 100000) + 1;
+  const world = createWorld(seed);
+  const input = createInput();
+  const audio = createAudio();
+  let controlled = pickControlled(world);
+  let charge = 0;
+  let wasShoot = false;
   let last = performance.now();
+  let acc = 0;
+  const STEP = 1 / 60;
 
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startMatch() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    sound.unlock();
-    announce('Kick-off. Azure Athletic against Ember Rovers.');
-  }
+  window.addEventListener("pointerdown", () => audio.unlock(), { once: true });
+  window.addEventListener("keydown", () => audio.unlock(), { once: true });
 
   function frame(now) {
-    requestAnimationFrame(frame);
-    const viewNow = now / 1000;
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    acc += Math.min(0.1, (now - last) / 1000);
     last = now;
-
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM) {
-      sound.unlock();
-      if (screen === SCREEN_TITLE || screen === SCREEN_OVER) startMatch();
-      else if (screen === SCREEN_PAUSED) screen = SCREEN_PLAY;
-    } else if (actions & ACTION_PAUSE) {
-      if (screen === SCREEN_PLAY) {
-        screen = SCREEN_PAUSED;
-        announce('Paused.');
-      } else if (screen === SCREEN_PAUSED) screen = SCREEN_PLAY;
-    }
-
-    if (screen === SCREEN_PLAY) {
+    while (acc >= STEP) {
+      controlled = pickControlled(world);
+      const move = input.moveVector();
       const intent = {
-        move: input.move(),
-        sprint: input.sprint(),
-        pass: input.takePass(),
-        shoot: input.takeShoot(),
-        clickShot: input.takeClickShot(),
-        aim: input.aim(),
+        moveX: move.x, moveY: move.y,
+        sprint: input.sprint(), action: null,
       };
-      let first = true;
-      while (accumulator >= STEP && screen === SCREEN_PLAY) {
-        const events = world.step(STEP, first ? intent : { ...intent, pass: false, shoot: false, clickShot: null });
-        first = false;
-        accumulator -= STEP;
-        if (events & EVENT_KICK) sound.kick();
-        if (events & EVENT_SAVE) sound.kick();
-        if (events & EVENT_WHISTLE && world.state.phase === 'play') sound.whistle();
-        if (events & EVENT_GOAL) {
-          sound.cheer();
-          sound.whistle();
-          announce(`Goal! Azure ${world.state.score[0]}, Ember ${world.state.score[1]}.`);
+      const owner = world.ball.owner;
+      if (input.consumePress("KeyZ") && owner === controlled) {
+        // Pass to the team-mate nearest the aim direction (or straight ahead).
+        let target = null;
+        let bestScore = -Infinity;
+        for (const q of world.players) {
+          if (q.team !== 0 || q === controlled || q.isKeeper) continue;
+          const dx = q.x - controlled.x;
+          const dy = q.y - controlled.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const aimX = move.active ? move.x : controlled.faceX;
+          const aimY = move.active ? move.y : controlled.faceY;
+          const score = (dx / d) * aimX + (dy / d) * aimY - d * 0.001;
+          if (score > bestScore) { bestScore = score; target = q; }
         }
-        if (world.state.phase === 'over') {
-          screen = SCREEN_OVER;
-          sound.whistle(true);
-          announce(`Full time. Azure ${world.state.score[0]}, Ember ${world.state.score[1]}.`);
-        }
+        if (target) intent.action = { type: "pass", target, through: input.sprint() };
       }
-    } else {
-      accumulator = 0;
-      input.takePass();
-      input.takeShoot();
-      input.takeClickShot();
+      if (input.shootHeld() && owner === controlled) {
+        charge = Math.min(1, charge + STEP / 0.85);
+        wasShoot = true;
+      } else if (wasShoot) {
+        if (owner === controlled) {
+          intent.action = { type: "shoot", power: 0.3 + charge * 0.7 };
+        }
+        charge = 0;
+        wasShoot = false;
+      }
+      if (input.consumePress("KeyC") && owner !== controlled) {
+        intent.action = { type: "tackle" };
+      }
+      world.human = { player: controlled, intent };
+      stepWorld(world, STEP);
+      for (const ev of drainEvents(world)) {
+        if (ev.type === "goal") audio.goalCheer();
+        else if (ev.type === "shoot") audio.kick(ev.power ?? 0.7);
+        else if (ev.type === "pass") audio.pass();
+        else if (ev.type === "tackle") audio.tackle();
+        else if (ev.type === "post") audio.post();
+        else if (ev.type === "save") audio.save();
+        else if (ev.type === "fulltime") audio.whistle(3);
+        else if (ev.type === "distribute") audio.kick(0.5);
+      }
+      acc -= STEP;
     }
-    renderer.draw(world.state, screen, { now: viewNow });
+    renderWorld(ctx, world, now / 1000, controlled);
+    if (charge > 0 && world.ball.owner === controlled) {
+      // Shot-charge ring around the controlled player.
+      const s = { x: controlled.x, y: controlled.y };
+      ctx.strokeStyle = "#ffd23e";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(
+        640 + s.x, 86 + 295 + s.y, 22,
+        -Math.PI / 2, -Math.PI / 2 + charge * Math.PI * 2,
+      );
+      ctx.stroke();
+    }
+    input.endFrame();
+    requestAnimationFrame(frame);
   }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Derby Day. Press Enter to kick off.');
   requestAnimationFrame(frame);
 }
-
-if (shot) runShot(shot);
-else runGame();

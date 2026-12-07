@@ -1,61 +1,88 @@
-// Tiny WebAudio sounds, all synthesised: a boot thump for kicks, a two-tone whistle for
-// kick-off and full time, and a noise swell for a goal. No audio files, nothing loads.
-// Everything is guarded: a browser that refuses an AudioContext simply stays silent.
-
-export function createSound() {
+// Synthesized WebAudio sound: no audio files, every effect is built from
+// oscillators and filtered noise at play time.
+export function createAudio() {
   let ctx = null;
-  function ensure() {
-    if (ctx) return ctx;
-    try {
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
-    } catch {
-      ctx = null;
+  let master = null;
+
+  function ensureContext() {
+    if (ctx) {
+      if (ctx.state === "suspended") ctx.resume();
+      return ctx;
     }
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return null;
+    ctx = new AudioCtor();
+    master = ctx.createGain();
+    master.gain.value = 0.5;
+    master.connect(ctx.destination);
     return ctx;
   }
-  function blip(freq, seconds, type, gain, when = 0) {
-    const ac = ensure();
+
+  function tone(freqFrom, freqTo, seconds, type, volume) {
+    const ac = ensureContext();
     if (!ac) return;
     const osc = ac.createOscillator();
-    const amp = ac.createGain();
+    const gain = ac.createGain();
+    const now = ac.currentTime;
     osc.type = type;
-    osc.frequency.value = freq;
-    amp.gain.setValueAtTime(gain, ac.currentTime + when);
-    amp.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + when + seconds);
-    osc.connect(amp).connect(ac.destination);
-    osc.start(ac.currentTime + when);
-    osc.stop(ac.currentTime + when + seconds);
+    osc.frequency.setValueAtTime(freqFrom, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, freqTo), now + seconds);
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
+    osc.connect(gain).connect(master);
+    osc.start(now);
+    osc.stop(now + seconds + 0.02);
   }
+
+  function noise(seconds, volume, filterFreq) {
+    const ac = ensureContext();
+    if (!ac) return;
+    const frames = Math.max(1, Math.floor(ac.sampleRate * seconds));
+    const buffer = ac.createBuffer(1, frames, ac.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frames; i += 1) data[i] = Math.random() * 2 - 1;
+    const source = ac.createBufferSource();
+    source.buffer = buffer;
+    const filter = ac.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = filterFreq;
+    const gain = ac.createGain();
+    const now = ac.currentTime;
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
+    source.connect(filter).connect(gain).connect(master);
+    source.start(now);
+  }
+
   return {
     unlock() {
-      const ac = ensure();
-      if (ac && ac.state === 'suspended') ac.resume();
+      ensureContext();
     },
-    kick() {
-      blip(120, 0.09, 'square', 0.12);
+    kick(power) {
+      tone(150, 55, 0.09, "sine", 0.25 + power * 0.4);
     },
-    whistle(long = false) {
-      blip(2350, long ? 0.5 : 0.16, 'square', 0.05);
-      if (long) blip(2350, 0.5, 'square', 0.05, 0.22);
+    pass() {
+      tone(210, 90, 0.06, "sine", 0.22);
     },
-    cheer() {
-      const ac = ensure();
-      if (!ac) return;
-      const length = ac.sampleRate * 0.9;
-      const buffer = ac.createBuffer(1, length, ac.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < length; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / length);
-      const src = ac.createBufferSource();
-      src.buffer = buffer;
-      const filter = ac.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.value = 900;
-      const amp = ac.createGain();
-      amp.gain.value = 0.16;
-      src.connect(filter).connect(amp).connect(ac.destination);
-      src.start();
-      blip(660, 0.3, 'triangle', 0.06);
-      blip(880, 0.4, 'triangle', 0.06, 0.12);
+    tackle() {
+      noise(0.08, 0.2, 900);
+    },
+    post() {
+      tone(1180, 1150, 0.28, "triangle", 0.3);
+    },
+    whistle(times) {
+      for (let i = 0; i < times; i += 1) {
+        setTimeout(() => tone(2350, 2250, 0.16, "square", 0.12), i * 220);
+      }
+    },
+    goalCheer() {
+      noise(1.4, 0.5, 700);
+      setTimeout(() => tone(392, 392, 0.14, "triangle", 0.2), 60);
+      setTimeout(() => tone(523, 523, 0.14, "triangle", 0.2), 200);
+      setTimeout(() => tone(659, 659, 0.3, "triangle", 0.24), 340);
+    },
+    save() {
+      noise(0.35, 0.3, 500);
     },
   };
 }

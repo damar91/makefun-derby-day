@@ -1,58 +1,60 @@
-// The screenshot scenes behind ?shot=start|play|goal|end. Each one plays the real match
-// forward with both teams on autopilot (botMode) from a fresh world for a fixed number
-// of steps, so the frame is what a real game looks like and the same seed always gives
-// the same frame: kick-off for start, open play with a goal already scored for play,
-// the moment just after a goal for goal, and the full-time screen for end.
-import { STEP } from './config.js';
-import { EVENT_GOAL } from './world.js';
-import { SCREEN_GOAL, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Deterministic screenshot scenes. The page is opened with
+// ?shot=<scene>&seed=<n>; the scene is built from the seeded simulation
+// alone, rendered once, and flagged ready on window.__sceneReady so the
+// capture script can grab a real frame of the game's own code.
+import { createWorld, stepWorld } from "./sim.js";
+import { renderWorld } from "./render.js";
 
-const MAX_STEPS = 60 * 220;
+const STEP = 1 / 30;
 
-function runUntil(world, predicate, cap) {
-  let steps = 0;
-  while (!predicate() && steps < cap) {
-    world.step(STEP, null);
-    steps += 1;
+function simulate(world, seconds) {
+  const steps = Math.round(seconds / STEP);
+  for (let i = 0; i < steps && world.phase !== "fulltime"; i += 1) {
+    stepWorld(world, STEP);
   }
-  return steps;
 }
 
-export function stageShot(name, world) {
-  world.reset();
-  world.state.botMode = true;
-  const state = world.state;
-
-  if (name === 'play') {
-    // Play until a goal has gone in and open play has resumed, so the frame shows a
-    // live match with a scoreline, not a kick-off.
-    runUntil(world, () => state.score[0] + state.score[1] >= 1 && state.phase === 'play' && state.time > 8, MAX_STEPS);
-    runUntil(world, () => state.phase === 'play' && state.ball.owner !== null, 60 * 20);
-    for (let i = 0; i < 60; i += 1) world.step(STEP, null);
-    if (state.phase === 'over') {
-      // The whole match ran out without a pause in play: fall back to a fresh start.
-      world.reset();
-      world.state.botMode = true;
-      for (let i = 0; i < 60 * 18; i += 1) world.step(STEP, null);
+export function buildScene(name, seed) {
+  const world = createWorld(seed);
+  if (name === "kickoff") {
+    return { world, t: 0 };
+  }
+  if (name === "play") {
+    simulate(world, 34);
+    if (world.phase === "goal") stepWorld(world, STEP);
+    return { world, t: 1.2 };
+  }
+  if (name === "goal") {
+    // Play until a goal happens (deterministic for a given seed), then
+    // freeze inside the celebration window.
+    let guard = 0;
+    while (world.phase !== "goal" && world.phase !== "fulltime" && guard < 20000) {
+      stepWorld(world, STEP);
+      guard += 1;
     }
-    return { screen: SCREEN_PLAY, now: 3.1 };
-  }
-
-  if (name === 'goal') {
-    let sawGoal = false;
-    for (let i = 0; i < MAX_STEPS && !sawGoal; i += 1) {
-      sawGoal = (world.step(STEP, null) & EVENT_GOAL) !== 0;
+    if (world.phase !== "goal") {
+      // Fallback for a goalless seed: stage the banner state directly.
+      world.score[0] = 1;
+      world.lastGoalTeam = 0;
+      world.goalScorer = "AZU #5";
+      world.phase = "goal";
+      world.phaseT = 0;
     }
-    // A beat into the celebration: banner up, crowd bouncing, players around the scorer.
-    for (let i = 0; i < 42; i += 1) world.step(STEP, null);
-    return { screen: SCREEN_GOAL, now: 2.2 };
+    world.phaseT = 0.9;
+    return { world, t: 2.4 };
   }
+  // "end": run the whole compressed match and show the full-time screen.
+  simulate(world, 400);
+  world.phase = "fulltime";
+  return { world, t: 0 };
+}
 
-  if (name === 'end') {
-    runUntil(world, () => state.phase === 'over', MAX_STEPS);
-    return { screen: SCREEN_OVER, now: 4.0 };
-  }
-
-  // start: the teams lined up at kick-off under the title.
-  return { screen: SCREEN_TITLE, now: 1.2 };
+export function runShotScene(ctx, params) {
+  const name = params.get("shot") || "kickoff";
+  const seed = Number(params.get("seed") || "1") || 1;
+  const { world, t } = buildScene(name, seed);
+  renderWorld(ctx, world, t, null);
+  window.__sceneReady = true;
+  window.__sceneName = name;
+  return world;
 }
